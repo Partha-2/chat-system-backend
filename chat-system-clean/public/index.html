@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Chat Demo</title>
+<script src="/socket.io/socket.io.js"></script>
+<style>
+  body { font-family: monospace; max-width: 700px; margin: 30px auto; background: #0f0f0f; color: #e0e0e0; padding: 20px; }
+  h2 { color: #7ee8a2; }
+  input, select, button { background: #1e1e1e; color: #e0e0e0; border: 1px solid #333; padding: 6px 10px; border-radius: 4px; margin: 4px; }
+  button { cursor: pointer; background: #2a5c42; border-color: #7ee8a2; }
+  button:hover { background: #3a7c5c; }
+  #log { background: #1a1a1a; padding: 14px; height: 300px; overflow-y: auto; border-radius: 6px; font-size: 13px; border: 1px solid #333; margin-top: 12px; }
+  .msg { margin: 4px 0; } .err { color: #ff6b6b; } .info { color: #7ee8a2; } .recv { color: #7eb8e8; }
+  #typing-indicator { color: #aaa; font-size: 12px; height: 18px; }
+</style>
+</head>
+<body>
+<h2>💬 Chat System Demo</h2>
+
+<div>
+  <b>Login</b><br>
+  Username: <input id="username" value="alice" />
+  Password: <input id="password" type="password" value="pass123" />
+  <button onclick="login()">Login & Connect</button>
+</div>
+<hr>
+<div>
+  Room: <input id="roomId" placeholder="Room ID" />
+  <button onclick="joinRoom()">Join Room</button>
+  <button onclick="createRoom()">Create Room</button>
+</div>
+<div style="margin-top:8px">
+  Message: <input id="msgInput" placeholder="Type a message..." style="width:300px"
+    oninput="onTyping()" onblur="stopTyping()" />
+  <button onclick="sendMsg()">Send</button>
+</div>
+<div id="typing-indicator"></div>
+<div id="log"></div>
+
+<script>
+let socket = null;
+let currentRoom = null;
+let typingTimer = null;
+
+function log(text, cls = '') {
+  const el = document.getElementById('log');
+  el.innerHTML += `<div class="msg ${cls}">[${new Date().toLocaleTimeString()}] ${text}</div>`;
+  el.scrollTop = el.scrollHeight;
+}
+
+async function login() {
+  const username = document.getElementById('username').value;
+  const password = document.getElementById('password').value;
+
+  const res = await fetch('/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  const data = await res.json();
+  if (!res.ok) return log('Login failed: ' + data.error, 'err');
+
+  log(`Logged in as ${data.username} (${data.role})`, 'info');
+  connect(data.token);
+}
+
+function connect(token) {
+  socket = io({ auth: { token: 'Bearer ' + token } });
+
+  socket.on('connect', () => log('Connected: ' + socket.id, 'info'));
+  socket.on('connect_error', (e) => log('Auth error: ' + e.message, 'err'));
+  socket.on('disconnect', () => log('Disconnected', 'err'));
+
+  socket.on('message:new', (msg) => {
+    const content = typeof msg.content === 'object'
+      ? `[${msg.type}] ${msg.content.filename} (${(msg.content.size/1024).toFixed(1)}KB)`
+      : msg.content;
+    log(`📨 ${msg.senderName}: ${content}`, 'recv');
+  });
+
+  socket.on('typing:update', ({ typingUsers }) => {
+    const names = typingUsers.map(u => u.userId).join(', ');
+    document.getElementById('typing-indicator').textContent =
+      names ? `${names} is typing...` : '';
+  });
+
+  socket.on('room:invited', ({ room }) => log(`Invited to room: ${room.name} (${room.id})`, 'info'));
+  socket.on('room:role_updated', (d) => log(`Role updated: ${d.targetUserId} → ${d.newRole}`, 'info'));
+  socket.on('user:online', ({ username }) => log(`🟢 ${username} came online`, 'info'));
+  socket.on('user:offline', ({ username }) => log(`🔴 ${username} went offline`, 'info'));
+  socket.on('error', (e) => log('Error: ' + e.message, 'err'));
+}
+
+function createRoom() {
+  if (!socket) return log('Connect first', 'err');
+  const name = prompt('Room name?') || 'General';
+  socket.emit('room:create', { name, type: 'group', members: [] }, (res) => {
+    if (res.error) return log(res.error, 'err');
+    currentRoom = res.room.id;
+    document.getElementById('roomId').value = currentRoom;
+    log(`Room created: ${res.room.name} | ID: ${res.room.id}`, 'info');
+  });
+}
+
+function joinRoom() {
+  if (!socket) return log('Connect first', 'err');
+  currentRoom = document.getElementById('roomId').value.trim();
+  socket.emit('room:join', { roomId: currentRoom }, (res) => {
+    if (res?.error) return log(res.error, 'err');
+    log(`Joined room: ${currentRoom}`, 'info');
+  });
+}
+
+function sendMsg() {
+  if (!socket || !currentRoom) return log('Join a room first', 'err');
+  const content = document.getElementById('msgInput').value.trim();
+  if (!content) return;
+  socket.emit('message:send', { roomId: currentRoom, content, type: 'text' }, (res) => {
+    if (res?.error) log(res.error, 'err');
+  });
+  document.getElementById('msgInput').value = '';
+  stopTyping();
+}
+
+function onTyping() {
+  if (!socket || !currentRoom) return;
+  socket.emit('typing:start', { roomId: currentRoom });
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 1500);
+}
+
+function stopTyping() {
+  if (!socket || !currentRoom) return;
+  socket.emit('typing:stop', { roomId: currentRoom });
+}
+</script>
+</body>
+</html>
